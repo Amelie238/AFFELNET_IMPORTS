@@ -50,14 +50,6 @@
 </div>
 <div id="log"></div>
 
-<h2 style="margin-top:24px">Tables Grist et dernier import</h2>
-<div class="row"><button id="refreshHist" type="button">↻ Actualiser</button></div>
-<table id="hist">
-  <thead><tr><th>Table</th><th>Dernier import</th><th>Par</th><th>Fichier</th><th>Lignes</th></tr></thead>
-  <tbody></tbody>
-</table>
-<p class="muted" id="histNote"></p>
-
 <script>
 const $ = s => document.querySelector(s);
 const logEl = $('#log');
@@ -384,58 +376,56 @@ async function importOne(it){
 }
 
 /* ------------------------ Journal des imports ---------------------- */
-/* Une table « Journal_imports » est créée dans le document : une ligne par import.
-   La colonne « Utilisateur » est remplie par Grist lui-même (formule à la création : user.Name). */
+/* Table « Journal_imports » : une ligne par table Grist, mise à jour à chaque import
+   (dernier fichier, nombre de lignes, date, nombre d'imports).
+   La colonne « Utilisateur » est remplie par Grist lui-même (formule user.Name,
+   recalculée à chaque modification de la ligne = « dernier utilisateur »). */
+let journalReady=false;
 async function ensureJournal(){
+  if (journalReady) return;
   const all=await grist.docApi.listTables();
-  if (all.some(t=>t.toLowerCase()===JOURNAL.toLowerCase())) return;
-  await grist.docApi.applyUserActions([['AddTable', JOURNAL, [
-    {id:'Table_cible', type:'Text'},
-    {id:'Fichier', type:'Text'},
-    {id:'Lignes', type:'Int'},
-    {id:'Date_import', type:'DateTime:Europe/Paris'}
-  ]]]);
-  try{
-    await grist.docApi.applyUserActions([['AddColumn', JOURNAL, 'Utilisateur',
-      {type:'Text', isFormula:false, formula:'user.Name', recalcWhen:0, recalcDeps:null}]]);
-  }catch(e){ log('Colonne « Utilisateur » du journal non créée : '+(e.message||e),'err'); }
+  if (!all.some(t=>t.toLowerCase()===JOURNAL.toLowerCase())){
+    await grist.docApi.applyUserActions([['AddTable', JOURNAL, [
+      {id:'Table_cible', type:'Text', label:'Table'},
+      {id:'Fichier', type:'Text', label:'Dernier fichier'},
+      {id:'Lignes', type:'Int', label:'Lignes importées'},
+      {id:'Date_import', type:'DateTime:Europe/Paris', label:'Date du dernier import'},
+      {id:'Nb_imports', type:'Int', label:"Nb d'imports"}
+    ]]]);
+  }
+  const t=await grist.docApi.fetchTable(JOURNAL);
+  const have=new Set(Object.keys(t));
+  const actions=[];
+  if (!have.has('Nb_imports')) actions.push(['AddColumn', JOURNAL, 'Nb_imports', {type:'Int', label:"Nb d'imports"}]);
+  const user={isFormula:false, formula:'user.Name', recalcWhen:2, recalcDeps:null};
+  if (!have.has('Utilisateur')) actions.push(['AddColumn', JOURNAL, 'Utilisateur', {type:'Text', label:'Dernier utilisateur', ...user}]);
+  else actions.push(['ModifyColumn', JOURNAL, 'Utilisateur', user]);
+  try{ await grist.docApi.applyUserActions(actions); }
+  catch(e){ log('Journal des imports : colonnes non mises à jour — '+(e.message||e),'err'); }
+  journalReady=true;
 }
 
 async function logImport(tableId, filename, n){
   await ensureJournal();
-  await grist.docApi.applyUserActions([['AddRecord', JOURNAL, null,
-    {Table_cible:tableId, Fichier:filename, Lignes:n, Date_import:Math.floor(Date.now()/1000)}]]);
+  const j=await grist.docApi.fetchTable(JOURNAL);
+  const now=Math.floor(Date.now()/1000);
+  let keep=-1, bestD=-1, count=0;
+  j.id.forEach((id,k)=>{
+    if (j.Table_cible[k]!==tableId) return;
+    count++;
+    const d=Number(j.Date_import[k])||0;
+    if (d>=bestD){ bestD=d; keep=k; }
+  });
+  if (keep>=0){
+    const prev=Number(j.Nb_imports ? j.Nb_imports[keep] : 0)||0;
+    await grist.docApi.applyUserActions([['UpdateRecord', JOURNAL, j.id[keep],
+      {Fichier:filename, Lignes:n, Date_import:now, Nb_imports:Math.max(prev,count)+1}]]);
+  } else {
+    await grist.docApi.applyUserActions([['AddRecord', JOURNAL, null,
+      {Table_cible:tableId, Fichier:filename, Lignes:n, Date_import:now, Nb_imports:1}]]);
+  }
 }
 
-async function renderHistory(){
-  const last={};
-  let hasJournal=false;
-  try{
-    const all=await grist.docApi.listTables();
-    hasJournal=all.some(t=>t.toLowerCase()===JOURNAL.toLowerCase());
-    if (hasJournal){
-      const j=await grist.docApi.fetchTable(JOURNAL);
-      j.id.forEach((id,k)=>{
-        const t=j.Table_cible[k]; const d=Number(j.Date_import[k])||0;
-        if (!last[t] || d>=last[t].d) last[t]={d, user:j.Utilisateur?j.Utilisateur[k]:'', file:j.Fichier[k], n:j.Lignes[k]};
-      });
-    }
-  }catch(e){}
-  const tb=$('#hist tbody'); tb.innerHTML='';
-  TABLES.forEach(t=>{
-    const l=last[t];
-    const tr=document.createElement('tr');
-    const cells=[t,
-      l ? (l.d ? new Date(l.d*1000).toLocaleString('fr-FR',{timeZone:'Europe/Paris',dateStyle:'short',timeStyle:'short'}) : '—') : 'jamais (via ce widget)',
-      l ? (l.user||'—') : '',
-      l ? (l.file||'') : '',
-      l ? String(l.n??'') : ''];
-    cells.forEach((v,i)=>{ const td=document.createElement('td'); td.textContent=v; if(i===1&&!l) td.className='muted'; tr.appendChild(td); });
-    tb.appendChild(tr);
-  });
-  $('#histNote').textContent = 'Seuls les imports faits avec ce widget sont tracés (table « '+JOURNAL+' », créée au premier import).';
-}
-$('#refreshHist').onclick=async()=>{ await loadTables(); await renderHistory(); renderQueue(); };
 
 /* ------------------------------ Interface -------------------------- */
 let queue=[];
@@ -516,7 +506,6 @@ $('#importAll').onclick=async()=>{
     }
     renderQueue();
   }
-  await renderHistory();
 };
 $('#clear').onclick=()=>{ queue=[]; logEl.innerHTML=''; renderQueue(); };
 
@@ -528,7 +517,7 @@ const drop=$('#drop');
 drop.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
 
 (async function init(){
-  try{ grist.ready({requiredAccess:'full'}); await loadTables(); await renderHistory(); }
+  try{ grist.ready({requiredAccess:'full'}); await loadTables(); }
   catch(e){ log('Grist n\'est pas détecté : ce widget doit être ouvert dans Grist.','err'); }
 })();
 </script>
