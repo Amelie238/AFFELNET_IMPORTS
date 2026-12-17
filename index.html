@@ -178,9 +178,11 @@ async function parseFile(f){
 /* -------------------- Tables et colonnes Grist --------------------- */
 let TABLES=[], META={};
 /* Tables techniques de Grist (ex. GristHidden_import) : masquées de la liste */
-const JOURNAL = 'Journal_imports';
+/* Le préfixe « GristHidden_ » rend la table invisible dans l'interface de Grist (comme les tables d'import) */
+const JOURNAL = 'GristHidden_Journal_imports';
+const OLD_JOURNAL = 'Journal_imports';
 let JOURNAL_ID='';
-const isInternal = t => /^(_grist|gristhidden)/i.test(t) || t.toLowerCase()===JOURNAL.toLowerCase();
+const isInternal = t => /^(_grist|gristhidden)/i.test(t) || t.toLowerCase()===JOURNAL.toLowerCase() || t.toLowerCase()===OLD_JOURNAL.toLowerCase();
 
 async function loadMeta(){
   META={};
@@ -391,7 +393,19 @@ async function importOne(it){
 const errMsg = e => (e && (e.message||e.error||e.details)) ? String(e.message||e.error||e.details) : String(e);
 let journalChecked=false;
 
+/* Ancienne table visible « Journal_imports » : renommée (avec tout son historique) en table cachée */
+async function migrateJournal(){
+  const all=await grist.docApi.listTables();
+  const old=all.find(t=>t.toLowerCase()===OLD_JOURNAL.toLowerCase());
+  const neu=all.find(t=>t.toLowerCase()===JOURNAL.toLowerCase());
+  if (old && !neu){
+    await grist.docApi.applyUserActions([['RenameTable', old, JOURNAL]]);
+    log('Journal des imports : la table « '+old+' » est maintenant masquée.','ok');
+  }
+}
+
 async function ensureJournal(){
+  try{ await migrateJournal(); }catch(e){ log('Journal des imports : renommage impossible — '+errMsg(e),'err'); }
   const all=await grist.docApi.listTables();
   if (!all.some(t=>t.toLowerCase()===JOURNAL.toLowerCase())){
     await grist.docApi.applyUserActions([['AddTable', JOURNAL, [
@@ -453,7 +467,7 @@ async function renderHistory(){
     cells.forEach((v,i)=>{ const td=document.createElement('td'); td.textContent=v; if(i===1&&!l) td.className='muted'; tr.appendChild(td); });
     tb.appendChild(tr);
   });
-  $('#histNote').textContent = 'Seuls les imports faits avec ce widget sont tracés (table « '+JOURNAL+' », créée au premier import).';
+  $('#histNote').textContent = 'Seuls les imports faits avec ce widget sont tracés (dans une table masquée, créée au premier import).';
 }
 $('#refreshHist').onclick=async()=>{ await loadTables(); await renderHistory(); renderQueue(); };
 
@@ -550,6 +564,7 @@ drop.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
 (async function init(){
   try{
     grist.ready({requiredAccess:'full'});
+    try{ await migrateJournal(); }catch(e){ log('Journal des imports : renommage impossible — '+errMsg(e),'err'); }
     await loadTables();
   }
   catch(e){ log('Grist n\'est pas détecté : ce widget doit être ouvert dans Grist.','err'); }
