@@ -3,109 +3,82 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Export / Import SLK</title>
+<title>Import de fichiers vers Grist</title>
 <script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <style>
   :root { --bg:#fff; --fg:#1f2933; --muted:#6b7785; --line:#d9dee4; --accent:#16b378; --accent-d:#0f8f5f; --warn:#c0392b; }
   * { box-sizing: border-box; }
   body { margin:0; padding:14px; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
-  h2 { font-size:15px; margin:18px 0 8px; }
-  h2:first-child { margin-top:0; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:8px; }
-  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:#f6f8fa; color:var(--fg); padding:8px 12px; border-radius:6px; text-align:left; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:#f6f8fa; color:var(--fg); padding:8px 12px; border-radius:6px; }
   button:hover { background:#eef1f4; }
   button.primary { background:var(--accent); border-color:var(--accent-d); color:#fff; font-weight:600; }
   button.primary:hover { background:var(--accent-d); }
   button:disabled { opacity:.5; cursor:not-allowed; }
-  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
-  .drop { border:2px dashed var(--line); border-radius:8px; padding:16px; text-align:center; color:var(--muted); }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin:10px 0; }
+  .drop { border:2px dashed var(--line); border-radius:8px; padding:18px; text-align:center; color:var(--muted); }
   .drop.over { border-color:var(--accent); background:#f0fbf6; }
-  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  table { width:100%; border-collapse:collapse; margin-top:10px; }
   th, td { border-bottom:1px solid var(--line); padding:6px 4px; text-align:left; vertical-align:middle; }
   th { color:var(--muted); font-weight:600; font-size:12px; }
-  select, input[type=text] { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:4px; max-width:100%; }
-  input[type=text] { width:100%; }
+  select { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:4px; max-width:100%; }
   .ok { color:var(--accent-d); } .err { color:var(--warn); } .muted { color:var(--muted); }
   #log { margin-top:10px; font-size:13px; white-space:pre-wrap; }
-  details { margin-top:16px; }
-  summary { cursor:pointer; color:var(--muted); }
+  #log div { margin-bottom:2px; }
 </style>
 </head>
 <body>
 
-<h2>1. Synchroniser directement depuis le logiciel</h2>
-<p class="muted" style="margin:0 0 8px">Chaque bouton récupère le .slk du menu et <b>remplace automatiquement</b> la table Grist du même nom (adresses à renseigner dans « Configuration »).</p>
-<div class="grid" id="exportButtons"></div>
-<div class="row">
-  <button class="primary" id="exportAll">⟳ Tout synchroniser</button>
-  <label class="muted"><input type="checkbox" id="keepCopy"> Télécharger aussi une copie .slk</label>
+<h2>Importer des fichiers dans Grist</h2>
+<div class="drop" id="drop">
+  Glissez ici vos fichiers (.xls, .xlsx, .slk, .csv, .ods…) — plusieurs à la fois — ou
+  <button id="pick" type="button" style="margin-left:6px">Choisir des fichiers…</button>
+  <input type="file" id="file" accept=".xls,.xlsx,.xlsm,.xlsb,.ods,.slk,.sylk,.csv,.tsv,.txt" multiple hidden>
 </div>
 
-<h2>2. Importer des fichiers .slk déjà téléchargés</h2>
-<div class="drop" id="drop">
-  Glissez ici vos fichiers .slk (plusieurs à la fois) ou
-  <button id="pick" type="button" style="display:inline-block;margin-left:6px">Choisir des fichiers…</button>
-  <input type="file" id="file" accept=".slk,.SLK,.txt" multiple hidden>
-</div>
 <table id="files" hidden>
-  <thead><tr><th>Fichier</th><th>Menu</th><th>Table Grist</th><th>Lignes</th><th>État</th></tr></thead>
+  <thead><tr><th>Fichier</th><th>Table Grist</th><th>Lignes</th><th>État</th></tr></thead>
   <tbody></tbody>
 </table>
+
 <div class="row">
   <button class="primary" id="importAll" disabled>⬆ Tout importer dans Grist</button>
-  <label class="muted"><input type="checkbox" id="replace" checked> Remplacer le contenu des tables existantes</label>
+  <button id="clear" disabled>Vider la liste</button>
+  <label class="muted"><input type="checkbox" id="replace" checked> Remplacer le contenu des tables</label>
+  <label class="muted"><input type="checkbox" id="addCols"> Créer les colonnes absentes de la table</label>
 </div>
 <div id="log"></div>
 
-<details id="cfg">
-  <summary>Configuration (adresses d'export et noms de tables)</summary>
-  <table id="cfgTable">
-    <thead><tr><th>Menu</th><th>Adresse (URL) d'export .slk</th><th>Table Grist</th></tr></thead>
-    <tbody></tbody>
-  </table>
-  <div class="row">
-    <button id="saveCfg">Enregistrer la configuration</button>
-    <button id="resetCfg">Valeurs par défaut</button>
-  </div>
-  <p class="muted">Les adresses sont enregistrées dans les options du widget (ou, à défaut, dans le navigateur).
-  Vous pouvez utiliser une adresse absolue (https://…) ou relative au site du logiciel.</p>
-</details>
-
 <script>
-/* ------------------------------------------------------------------ */
-/* Menus : adaptez ici les libellés, mots-clés de reconnaissance,      */
-/* tables Grist et (si vous le souhaitez) les URL par défaut.          */
-/* L'ordre compte : les motifs les plus précis sont testés en premier. */
-/* ------------------------------------------------------------------ */
-const DEFAULT_MENUS = [
-  { id:'offres',    label:'Offres de formation',                         match:'offre',                  table:'Offres_de_formation',  url:'' },
-  { id:'montees',   label:'Montées pédagogiques',                        match:'mont[ee]e',              table:'Montees_pedagogiques', url:'' },
-  { id:'liens',     label:'Liens zones géographiques',                   match:'lien|zone',              table:'Liens_zones_geo',      url:'' },
-  { id:'bonusfil',  label:'Bonus filière',                               match:'bonus.*fili|fili.*bonus', table:'Bonus_filiere',        url:'' },
-  { id:'bonus',     label:'Bonus',                                       match:'bonus',                  table:'Bonus',                url:'' },
-  { id:'rapproch',  label:'Rapprochement établissement origine / accueil', match:'rapproch',             table:'Rapprochements',       url:'' },
-  { id:'formations',label:'Formations',                                  match:'formation',              table:'Formations',           url:'' }
-];
-let MENUS = JSON.parse(JSON.stringify(DEFAULT_MENUS));
 const $ = s => document.querySelector(s);
 const logEl = $('#log');
 const log = (msg, cls='') => { const d=document.createElement('div'); if(cls) d.className=cls; d.textContent=msg; logEl.appendChild(d); };
 
 /* ---------------------------- Utilitaires -------------------------- */
-const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
-
-function guessMenu(filename){
-  const n = norm(filename.replace(/\.[^.]+$/, ''));
-  for (const m of MENUS) { if (m.match && new RegExp(m.match, 'i').test(n)) return m.id; }
-  return '';
-}
+const norm = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const key  = s => norm(s).replace(/ /g,'');
+const tokens = s => norm(s).split(' ').filter(Boolean);
+const tokMatch = (a,b) => a===b || (a.length>=3 && b.length>=3 && (a.startsWith(b)||b.startsWith(a)));
 
 function decode(buf){
-  try { return new TextDecoder('utf-8', {fatal:true}).decode(buf); }
-  catch(e){ return new TextDecoder('windows-1252').decode(buf); }
+  let t;
+  try { t = new TextDecoder('utf-8', {fatal:true}).decode(buf); }
+  catch(e){ t = new TextDecoder('windows-1252').decode(buf); }
+  return t.replace(/^\uFEFF/, '');
 }
 
-/* Découpe une ligne SYLK en champs (séparateur ; hors guillemets) */
+/* Tableau de lignes -> {headers, rows} */
+function toTable(aoa){
+  const width = aoa.reduce((m,r)=>Math.max(m,r.length),0);
+  const pad = r => { const o=[]; for(let i=0;i<width;i++) o.push(r[i]===undefined||r[i]===null?'':r[i]); return o; };
+  const all = aoa.map(pad);
+  const headers = (all.shift()||[]).map(h=>String(h).trim());
+  const rows = all.filter(r=>r.some(v=>v!==''));
+  return {headers, rows};
+}
+
+/* ------------------------------ SYLK ------------------------------- */
 function splitFields(line){
   const out=[]; let cur='', q=false;
   for (let i=0;i<line.length;i++){
@@ -124,15 +97,12 @@ function parseK(v){
   }
   return v;
 }
-
-/* Lit un fichier SYLK -> {headers:[], rows:[[]]} */
 function parseSylk(text){
   const cells=[]; let x=1, y=1, maxX=0, maxY=0;
   for (const line of text.split(/\r?\n/)){
     if (!line.startsWith('C;')) continue;
-    const fields=splitFields(line).slice(1);
     let val;
-    for (const f of fields){
+    for (const f of splitFields(line).slice(1)){
       const c=f[0], v=f.slice(1);
       if (c==='X') x=parseInt(v,10);
       else if (c==='Y') y=parseInt(v,10);
@@ -148,212 +118,253 @@ function parseSylk(text){
     const row=[]; for (let c=0;c<maxX;c++) row.push((cells[r]&&cells[r][c]!==undefined)?cells[r][c]:'');
     grid.push(row);
   }
-  const headers=(grid.shift()||[]).map(h=>String(h).trim());
-  const rows=grid.filter(r=>r.some(v=>v!==''));
-  return {headers, rows};
+  return toTable(grid);
 }
 
-/* Identifiants de colonnes Grist valides et uniques */
-function colIds(headers){
-  const used=new Set(); const ids=[];
-  headers.forEach((h,i)=>{
-    let id=h.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9_]+/g,'_').replace(/^_+|_+$/g,'');
-    if(!id) id='Colonne'+(i+1);
-    if(/^[0-9]/.test(id)) id='C_'+id;
-    if(id.toLowerCase()==='id'||id.toLowerCase()==='manualsort') id+='_';
-    let base=id,n=2; while(used.has(id.toLowerCase())) id=base+'_'+(n++);
-    used.add(id.toLowerCase()); ids.push(id);
-  });
-  return ids;
-}
-
-/* ----------------------------- Export ------------------------------ */
-function renderExport(){
-  const box=$('#exportButtons'); box.innerHTML='';
-  const order=['formations','offres','montees','liens','bonus','bonusfil','rapproch'];
-  const sorted=order.map(id=>MENUS.find(m=>m.id===id)).filter(Boolean);
-  sorted.forEach(m=>{
-    const b=document.createElement('button');
-    b.textContent='⟳ '+m.label;
-    b.title='Récupère le .slk et remplace la table Grist « '+m.table+' »';
-    b.onclick=()=>syncMenu(m);
-    box.appendChild(b);
-  });
-}
-
-function triggerDownload(url, name){
-  const a=document.createElement('a'); a.href=url; if(name) a.download=name; a.target='_blank'; a.rel='noopener';
-  document.body.appendChild(a); a.click(); a.remove();
-}
-
-/* Récupère le .slk du logiciel et remplace directement la table Grist du même nom */
-async function syncMenu(m){
-  if(!m.url){ log(`« ${m.label} » : aucune adresse d'export configurée (voir Configuration).`,'err'); $('#cfg').open=true; return false; }
-  const filename=norm(m.label).replace(/ /g,'_')+'.slk';
-  try {
-    log(`« ${m.label} » : récupération du fichier…`,'muted');
-    const r=await fetch(m.url,{credentials:'include'});
-    if(!r.ok) throw new Error('réponse du logiciel : HTTP '+r.status);
-    const buf=await r.arrayBuffer();
-    const parsed=parseSylk(decode(buf));
-    if(!parsed.headers.length) throw new Error('la réponse n\'est pas un fichier SYLK valide (session expirée ou mauvaise adresse ?)');
-    if($('#keepCopy').checked){
-      const u=URL.createObjectURL(new Blob([buf])); triggerDownload(u, filename);
-      setTimeout(()=>URL.revokeObjectURL(u),5000);
-    }
-    const res=await importOne({menuId:m.id, parsed}, true);
-    log(`« ${m.label} » → table ${res.tableId} remplacée : ${res.n} ligne(s).`,'ok');
-    return true;
-  } catch(e){
-    if(e instanceof TypeError){
-      log(`« ${m.label} » : le navigateur bloque l'accès direct au logiciel depuis le widget (CORS ou connexion). Téléchargez le fichier à la main puis déposez-le dans la zone d'import ci-dessous.`,'err');
-    } else {
-      log(`« ${m.label} » : erreur — ${e.message||e}`,'err');
-    }
-    return false;
+/* ------------------------------- CSV ------------------------------- */
+function parseCsv(text){
+  const firstLine = text.split(/\r?\n/,1)[0] || '';
+  let delim=';', best=-1;
+  for (const d of [';',',','\t']){
+    let n=0, q=false;
+    for (const ch of firstLine){ if(ch==='"') q=!q; else if(ch===d && !q) n++; }
+    if (n>best){ best=n; delim=d; }
   }
+  const rows=[]; let row=[], cur='', q=false;
+  for (let i=0;i<text.length;i++){
+    const c=text[i];
+    if (q){
+      if (c==='"'){ if (text[i+1]==='"'){ cur+='"'; i++; } else q=false; }
+      else cur+=c;
+    } else if (c==='"') q=true;
+    else if (c===delim){ row.push(cur); cur=''; }
+    else if (c==='\n' || c==='\r'){
+      if (c==='\r' && text[i+1]==='\n') i++;
+      row.push(cur); cur=''; rows.push(row); row=[];
+    } else cur+=c;
+  }
+  if (cur!=='' || row.length){ row.push(cur); rows.push(row); }
+  return toTable(rows);
 }
 
-$('#exportAll').onclick=async()=>{
-  if(!MENUS.some(m=>m.url)){ log('Aucune adresse d\'export configurée.','err'); $('#cfg').open=true; return; }
-  for (const m of MENUS){ if(m.url) await syncMenu(m); }
-};
+/* ----------------------- Lecture d'un fichier ---------------------- */
+async function parseFile(f){
+  const ext=(f.name.split('.').pop()||'').toLowerCase();
+  const buf=await f.arrayBuffer();
+  if (['slk','sylk','csv','tsv','txt'].includes(ext)){
+    const text=decode(buf);
+    const t = (ext==='slk'||ext==='sylk'||/^ID;/.test(text)) ? parseSylk(text) : parseCsv(text);
+    if (!t.headers.length) throw new Error('fichier vide ou format non reconnu');
+    return t;
+  }
+  if (typeof XLSX==='undefined') throw new Error('bibliothèque Excel non chargée (accès internet requis pour .xls/.xlsx)');
+  const wb=XLSX.read(buf,{type:'array',cellDates:true});
+  const ws=wb.Sheets[wb.SheetNames[0]];
+  if(!ws) throw new Error('classeur vide');
+  const aoa=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:'',blankrows:false});
+  const t=toTable(aoa);
+  if (!t.headers.length) throw new Error('feuille vide');
+  return t;
+}
 
-/* ----------------------------- Import ------------------------------ */
-let queue=[]; /* {file, menuId, parsed, status} */
+/* -------------------- Tables et colonnes Grist --------------------- */
+let TABLES=[];
+async function loadTables(){
+  try { TABLES = (await grist.docApi.listTables()).filter(t=>!t.startsWith('_grist')); }
+  catch(e){ TABLES=[]; log('Impossible de lister les tables Grist (accès complet au document requis).','err'); }
+  TABLES.sort((a,b)=>a.localeCompare(b));
+}
+
+function guessTable(filename){
+  const ft=tokens(filename.replace(/\.[^.]+$/,''));
+  let best='', bs=0, bn=0;
+  for (const t of TABLES){
+    const tt=tokens(t); if(!tt.length) continue;
+    const n=tt.filter(x=>ft.some(y=>tokMatch(x,y))).length;
+    const s=n/tt.length;
+    if (s>=0.5 && (s>bs || (s===bs && n>bn))){ best=t; bs=s; bn=n; }
+  }
+  return best;
+}
+
+async function getColumns(tableId){
+  try{
+    const T=await grist.docApi.fetchTable('_grist_Tables');
+    const rowId=T.id[T.tableId.indexOf(tableId)];
+    const C=await grist.docApi.fetchTable('_grist_Tables_column');
+    const cols=[];
+    C.id.forEach((id,k)=>{
+      if (C.parentId[k]!==rowId) return;
+      const colId=C.colId[k];
+      if (colId.startsWith('gristHelper_') || colId==='manualSort') return;
+      cols.push({colId, label:C.label[k], type:C.type[k]||'Any', isFormula:!!C.isFormula[k]});
+    });
+    if (cols.length) return cols;
+  }catch(e){}
+  /* Repli : on déduit les colonnes du contenu de la table */
+  const t=await grist.docApi.fetchTable(tableId);
+  return Object.keys(t).filter(k=>k!=='id'&&k!=='manualSort'&&!k.startsWith('gristHelper_')).map(k=>({colId:k,label:k,type:'Text',isFormula:false}));
+}
+
+function sanitizeId(h, used, i){
+  let id=String(h).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9_]+/g,'_').replace(/^_+|_+$/g,'');
+  if(!id) id='Colonne'+(i+1);
+  if(/^[0-9]/.test(id)) id='C_'+id;
+  if(['id','manualsort'].includes(id.toLowerCase())) id+='_';
+  const base=id; let n=2; while(used.has(id.toLowerCase())) id=base+'_'+(n++);
+  used.add(id.toLowerCase());
+  return id;
+}
+
+/* ---------------------- Conversion des valeurs --------------------- */
+const dayEpoch = d => { const x=new Date(d.getTime()+43200000); return Date.UTC(x.getFullYear(),x.getMonth(),x.getDate())/1000; };
+const fmtFr = d => { const x=new Date(d.getTime()+43200000); const p=n=>String(n).padStart(2,'0'); return `${p(x.getDate())}/${p(x.getMonth()+1)}/${x.getFullYear()}`; };
+
+function convert(v, type){
+  const base=String(type).split(':')[0];
+  const isDate = v instanceof Date;
+  if (base==='Text' || base==='Choice' || base==='Any'){
+    if (isDate) return fmtFr(v);
+    return v===null||v===undefined ? '' : (base==='Any' ? v : String(v));
+  }
+  if (v===''||v===null||v===undefined) return null;
+  if (base==='Numeric' || base==='Int'){
+    if (typeof v==='number') return base==='Int' ? Math.round(v) : v;
+    const n=Number(String(v).replace(/\s/g,'').replace(',','.'));
+    if (Number.isFinite(n)) return base==='Int' ? Math.round(n) : n;
+    return String(v);
+  }
+  if (base==='Bool'){
+    if (typeof v==='boolean') return v;
+    const s=norm(v);
+    if (['1','true','vrai','oui','x','o','yes'].includes(s)) return true;
+    if (['0','false','faux','non','n','no'].includes(s)) return false;
+    return String(v);
+  }
+  if (base==='Date'){
+    if (isDate) return dayEpoch(v);
+    const s=String(v).trim(); let m;
+    if ((m=s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/))) return Date.UTC(+m[3],+m[2]-1,+m[1])/1000;
+    if ((m=s.match(/^(\d{4})-(\d{2})-(\d{2})/))) return Date.UTC(+m[1],+m[2]-1,+m[3])/1000;
+    return s;
+  }
+  if (base==='DateTime'){
+    if (isDate) return Math.round(v.getTime()/1000);
+    return String(v);
+  }
+  return typeof v==='object' ? String(v) : v;
+}
+
+/* ------------------------------ Import ----------------------------- */
+async function importOne(it){
+  const {headers, rows}=it.parsed;
+  const tableId=it.tableId;
+  const cols=await getColumns(tableId);
+  const map=new Map();
+  cols.forEach(c=>{ [c.colId,c.label].forEach(k=>{ if(k && !map.has(key(k))) map.set(key(k),c); }); });
+  const usedIds=new Set(cols.map(c=>c.colId.toLowerCase()));
+
+  const used=[], ignored=[], skipped=[], newCols=[];
+  const taken=new Set();
+  headers.forEach((h,idx)=>{
+    if(!h) return;
+    let c=map.get(key(h));
+    if(!c){
+      if($('#addCols').checked){
+        const id=sanitizeId(h,usedIds,idx);
+        c={colId:id,label:h,type:'Text',isFormula:false};
+        newCols.push(['AddColumn',tableId,id,{type:'Text',label:h}]);
+        map.set(key(h),c);
+      } else { ignored.push(h); return; }
+    }
+    if (taken.has(c.colId)) return;
+    if (c.isFormula || /^(Ref|RefList|ChoiceList|Attachments)/.test(c.type)){ skipped.push(h); return; }
+    taken.add(c.colId);
+    used.push({idx,col:c});
+  });
+  if (!used.length) throw new Error('aucune colonne du fichier ne correspond à celles de la table '+tableId);
+
+  if (newCols.length) await grist.docApi.applyUserActions(newCols);
+  if ($('#replace').checked){
+    const t=await grist.docApi.fetchTable(tableId);
+    if (t.id.length) await grist.docApi.applyUserActions([['BulkRemoveRecord', tableId, t.id]]);
+  }
+  for (let s=0;s<rows.length;s+=500){
+    const chunk=rows.slice(s,s+500);
+    const data={};
+    used.forEach(({idx,col})=>{ data[col.colId]=chunk.map(r=>convert(r[idx],col.type)); });
+    await grist.docApi.applyUserActions([['BulkAddRecord', tableId, new Array(chunk.length).fill(null), data]]);
+  }
+  const usedSet=new Set(used.map(u=>u.col.colId));
+  const unfilled=cols.filter(c=>!c.isFormula && !usedSet.has(c.colId) && !/^(Ref|RefList|ChoiceList|Attachments)/.test(c.type)).map(c=>c.label||c.colId);
+  return {n:rows.length, ignored, skipped, unfilled, added:newCols.length};
+}
+
+/* ------------------------------ Interface -------------------------- */
+let queue=[];
 
 function renderQueue(){
   const tb=$('#files tbody'); tb.innerHTML='';
   $('#files').hidden = queue.length===0;
-  queue.forEach((it,i)=>{
+  queue.forEach(it=>{
     const tr=document.createElement('tr');
-    const td=(h)=>{const c=document.createElement('td'); if(typeof h==='string') c.textContent=h; else c.appendChild(h); tr.appendChild(c); return c;};
+    const td=h=>{ const c=document.createElement('td'); if(typeof h==='string') c.textContent=h; else c.appendChild(h); tr.appendChild(c); return c; };
     td(it.file.name);
     const sel=document.createElement('select');
-    sel.innerHTML='<option value="">— à choisir —</option>'+MENUS.map(m=>`<option value="${m.id}">${m.label}</option>`).join('');
-    sel.value=it.menuId; sel.onchange=()=>{it.menuId=sel.value; renderQueue(); updateImportBtn();};
+    sel.innerHTML='<option value="">— à choisir —</option>'+TABLES.map(t=>`<option value="${t}">${t}</option>`).join('');
+    sel.value=it.tableId||'';
+    sel.onchange=()=>{ it.tableId=sel.value; if(it.status==='✔ importé'){ it.status='prêt'; it.cls=''; } renderQueue(); };
     td(sel);
-    const m=MENUS.find(x=>x.id===it.menuId);
-    td(m?m.table:'');
     td(it.parsed?String(it.parsed.rows.length):'…');
     const st=td(it.status||''); st.className=it.cls||'';
     tb.appendChild(tr);
   });
-  updateImportBtn();
+  $('#importAll').disabled = !queue.some(it=>it.tableId && it.parsed && it.status!=='✔ importé');
+  $('#clear').disabled = queue.length===0;
 }
-function updateImportBtn(){ $('#importAll').disabled = !queue.some(it=>it.menuId&&it.parsed&&it.status!=='✔ importé'); }
 
 async function addFiles(fileList){
-  for (const f of fileList){
-    const it={file:f, menuId:guessMenu(f.name), parsed:null, status:'lecture…'};
+  if(!TABLES.length) await loadTables();
+  for (const f of Array.from(fileList)){
+    const it={file:f, tableId:guessTable(f.name), parsed:null, status:'lecture…'};
     queue.push(it); renderQueue();
-    try{
-      const text=decode(await f.arrayBuffer());
-      it.parsed=parseSylk(text);
-      if(!it.parsed.headers.length) throw new Error('fichier SYLK vide ou non reconnu');
-      it.status='prêt';
-    }catch(e){ it.status='✖ '+e.message; it.cls='err'; }
+    try{ it.parsed=await parseFile(f); it.status='prêt'; }
+    catch(e){ it.status='✖ '+(e.message||e); it.cls='err'; }
     renderQueue();
   }
 }
 
-async function importOne(it, forceReplace){
-  const m=MENUS.find(x=>x.id===it.menuId);
-  const {headers, rows}=it.parsed;
-  const ids=colIds(headers);
-  const replace=forceReplace||$('#replace').checked;
-  const tables=await grist.docApi.listTables();
-  let tableId=tables.find(t=>t.toLowerCase()===m.table.toLowerCase());
-
-  if(!tableId){
-    const res=await grist.docApi.applyUserActions([['AddTable', m.table, ids.map((id,i)=>({id, type:'Text', label:headers[i]||id}))]]);
-    tableId=res.retValues[0].table_id;
-  } else {
-    const t=await grist.docApi.fetchTable(tableId);
-    const existing=new Set(Object.keys(t).map(k=>k.toLowerCase()));
-    const add=[]; ids.forEach((id,i)=>{ if(!existing.has(id.toLowerCase())) add.push(['AddColumn', tableId, id, {type:'Text', label:headers[i]||id}]); });
-    if(add.length) await grist.docApi.applyUserActions(add);
-    if(replace && t.id.length){ await grist.docApi.applyUserActions([['BulkRemoveRecord', tableId, t.id]]); }
-  }
-  for(let s=0;s<rows.length;s+=500){
-    const chunk=rows.slice(s,s+500);
-    const cols={}; ids.forEach((id,c)=>{ cols[id]=chunk.map(r=>r[c]===undefined?'':r[c]); });
-    await grist.docApi.applyUserActions([['BulkAddRecord', tableId, new Array(chunk.length).fill(null), cols]]);
-  }
-  return {tableId, n:rows.length};
-}
-
 $('#importAll').onclick=async()=>{
-  const btn=$('#importAll'); btn.disabled=true;
-  for(const it of queue){
-    if(!it.menuId||!it.parsed||it.status==='✔ importé') continue;
+  $('#importAll').disabled=true;
+  for (const it of queue){
+    if(!it.tableId||!it.parsed||it.status==='✔ importé') continue;
     it.status='import…'; it.cls=''; renderQueue();
     try{
       const r=await importOne(it);
       it.status='✔ importé'; it.cls='ok';
-      log(`${it.file.name} → table ${r.tableId} : ${r.n} ligne(s).`,'ok');
+      log(`${it.file.name} → ${it.tableId} : ${r.n} ligne(s) importée(s)${r.added?`, ${r.added} colonne(s) créée(s)`:''}.`,'ok');
+      if (r.ignored.length) log(`   Colonnes du fichier sans équivalent dans la table (ignorées) : ${r.ignored.join(', ')}`,'err');
+      if (r.skipped.length) log(`   Colonnes non importables (formule ou référence) : ${r.skipped.join(', ')}`,'muted');
+      if (r.unfilled.length) log(`   Colonnes de la table absentes du fichier (laissées vides) : ${r.unfilled.join(', ')}`,'muted');
     }catch(e){
       it.status='✖ '+(e.message||e); it.cls='err';
       log(`${it.file.name} : erreur — ${e.message||e}`,'err');
     }
     renderQueue();
   }
-  updateImportBtn();
 };
+$('#clear').onclick=()=>{ queue=[]; logEl.innerHTML=''; renderQueue(); };
 
-/* Sélection / glisser-déposer */
 $('#pick').onclick=()=>$('#file').click();
 $('#file').onchange=e=>{ addFiles(e.target.files); e.target.value=''; };
 const drop=$('#drop');
-['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault(); drop.classList.add('over');}));
-['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault(); drop.classList.remove('over');}));
+['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{ e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{ e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
 
-/* --------------------------- Configuration ------------------------- */
-function renderCfg(){
-  const tb=$('#cfgTable tbody'); tb.innerHTML='';
-  MENUS.forEach(m=>{
-    const tr=document.createElement('tr');
-    tr.innerHTML=`<td></td><td><input type="text" data-k="url" placeholder="https://…"></td><td><input type="text" data-k="table"></td>`;
-    tr.children[0].textContent=m.label;
-    tr.querySelector('[data-k=url]').value=m.url||'';
-    tr.querySelector('[data-k=table]').value=m.table||'';
-    tr.dataset.id=m.id;
-    tb.appendChild(tr);
-  });
-}
-async function saveCfg(){
-  document.querySelectorAll('#cfgTable tbody tr').forEach(tr=>{
-    const m=MENUS.find(x=>x.id===tr.dataset.id);
-    m.url=tr.querySelector('[data-k=url]').value.trim();
-    m.table=tr.querySelector('[data-k=table]').value.trim()||m.table;
-  });
-  const payload=MENUS.map(({id,url,table})=>({id,url,table}));
-  try{ await grist.widgetApi.setOption('menus', payload); }catch(e){}
-  try{ localStorage.setItem('slk_menus', JSON.stringify(payload)); }catch(e){}
-  renderExport(); renderQueue();
-  log('Configuration enregistrée.','ok');
-}
-function applyCfg(saved){
-  if(!Array.isArray(saved)) return;
-  saved.forEach(s=>{ const m=MENUS.find(x=>x.id===s.id); if(m){ if(typeof s.url==='string') m.url=s.url; if(s.table) m.table=s.table; } });
-}
-$('#saveCfg').onclick=saveCfg;
-$('#resetCfg').onclick=async()=>{ MENUS=JSON.parse(JSON.stringify(DEFAULT_MENUS)); renderCfg(); await saveCfg(); };
-
-/* ------------------------------ Démarrage -------------------------- */
 (async function init(){
-  let saved=null;
-  try{ saved=JSON.parse(localStorage.getItem('slk_menus')||'null'); }catch(e){}
-  applyCfg(saved);
-  renderExport(); renderCfg(); renderQueue();
-  try{
-    grist.ready({requiredAccess:'full'});
-    const opt=await grist.widgetApi.getOption('menus');
-    if(opt){ applyCfg(opt); renderExport(); renderCfg(); renderQueue(); }
-  }catch(e){
-    log('Grist n\'est pas détecté : l\'import dans Grist ne fonctionnera que dans un widget Grist.','err');
-  }
+  try{ grist.ready({requiredAccess:'full'}); await loadTables(); }
+  catch(e){ log('Grist n\'est pas détecté : ce widget doit être ouvert dans Grist.','err'); }
 })();
 </script>
 </body>
