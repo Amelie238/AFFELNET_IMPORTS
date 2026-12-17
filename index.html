@@ -381,28 +381,57 @@ async function importOne(it){
    La colonne « Utilisateur » est remplie par Grist lui-même (formule user.Name,
    recalculée à chaque modification de la ligne = « dernier utilisateur »). */
 let journalReady=false;
-async function ensureJournal(){
-  if (journalReady) return;
+const errMsg = e => (e && (e.message||e.error||e.details)) ? String(e.message||e.error||e.details) : String(e);
+
+/* Crée (ou répare) la table Journal et ses colonnes.
+   create=false : ne fait rien si la table n'existe pas encore. */
+async function ensureJournal(create=true){
+  if (journalReady) return true;
   const all=await grist.docApi.listTables();
   if (!all.some(t=>t.toLowerCase()===JOURNAL.toLowerCase())){
+    if (!create) return false;
     await grist.docApi.applyUserActions([['AddTable', JOURNAL, [
       {id:'Table_cible', type:'Text', label:'Table'},
       {id:'Fichier', type:'Text', label:'Dernier fichier'},
       {id:'Lignes', type:'Int', label:'Lignes importées'},
-      {id:'Date_import', type:'DateTime:Europe/Paris', label:'Date du dernier import'},
-      {id:'Nb_imports', type:'Int', label:"Nb d'imports"}
+      {id:'Date_import', type:'DateTime:Europe/Paris', label:'Date du dernier import'}
     ]]]);
   }
-  const t=await grist.docApi.fetchTable(JOURNAL);
-  const have=new Set(Object.keys(t));
-  const actions=[];
-  if (!have.has('Nb_imports')) actions.push(['AddColumn', JOURNAL, 'Nb_imports', {type:'Int', label:"Nb d'imports"}]);
-  const user={isFormula:false, formula:'user.Name', recalcWhen:2, recalcDeps:null};
-  if (!have.has('Utilisateur')) actions.push(['AddColumn', JOURNAL, 'Utilisateur', {type:'Text', label:'Dernier utilisateur', ...user}]);
-  else actions.push(['ModifyColumn', JOURNAL, 'Utilisateur', user]);
-  try{ await grist.docApi.applyUserActions(actions); }
-  catch(e){ log('Journal des imports : colonnes non mises à jour — '+(e.message||e),'err'); }
+  let have=new Set(Object.keys(await grist.docApi.fetchTable(JOURNAL)));
+
+  /* Chaque colonne est créée séparément : l'échec de l'une n'empêche pas l'autre */
+  if (!have.has('Nb_imports')){
+    try{
+      await grist.docApi.applyUserActions([['AddColumn', JOURNAL, 'Nb_imports', {type:'Int', label:"Nb d'imports"}]]);
+      log("Journal : colonne « Nb d'imports » créée.",'ok');
+    }catch(e){ log("Journal : colonne « Nb d'imports » non créée — "+errMsg(e),'err'); }
+  }
+
+  if (!have.has('Utilisateur')){
+    try{
+      await grist.docApi.applyUserActions([['AddColumn', JOURNAL, 'Utilisateur', {type:'Text', label:'Dernier utilisateur'}]]);
+      log('Journal : colonne « Dernier utilisateur » créée.','ok');
+    }catch(e){ log('Journal : colonne « Dernier utilisateur » non créée — '+errMsg(e),'err'); }
+  }
+  /* Formule « Dernière modification par » : user.Name, recalculée à chaque modification de la ligne */
+  have=new Set(Object.keys(await grist.docApi.fetchTable(JOURNAL)));
+  if (have.has('Utilisateur')){
+    const variants=[
+      {isFormula:false, formula:'user.Name', recalcWhen:2, recalcDeps:null},
+      {isFormula:false, formula:'user.Name', recalcWhen:2}
+    ];
+    let ok=false, lastErr='';
+    for (const v of variants){
+      try{ await grist.docApi.applyUserActions([['ModifyColumn', JOURNAL, 'Utilisateur', v]]); ok=true; break; }
+      catch(e){ lastErr=errMsg(e); }
+    }
+    if (!ok){
+      log('Journal : la formule de la colonne « Dernier utilisateur » n\'a pas pu être appliquée — '+lastErr,'err');
+      log('   Solution manuelle : dans Grist, ouvrez Journal_imports, supprimez la colonne « Utilisateur » puis ajoutez une colonne via « Horodatage et auteur » > « Dernière modification par », et nommez-la Utilisateur.','muted');
+    }
+  }
   journalReady=true;
+  return true;
 }
 
 async function logImport(tableId, filename, n){
@@ -517,7 +546,11 @@ const drop=$('#drop');
 drop.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
 
 (async function init(){
-  try{ grist.ready({requiredAccess:'full'}); await loadTables(); }
+  try{
+    grist.ready({requiredAccess:'full'}); await loadTables();
+    /* Si le journal existe déjà, on complète ses colonnes dès l'ouverture du widget */
+    try{ await ensureJournal(false); }catch(e){ log('Journal des imports : '+errMsg(e),'err'); }
+  }
   catch(e){ log('Grist n\'est pas détecté : ce widget doit être ouvert dans Grist.','err'); }
 })();
 </script>
