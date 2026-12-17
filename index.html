@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Export / Import SLK</title>
+<script src="https://docs.getgrist.com/grist-plugin-api.js"></script>
+<style>
+  :root { --bg:#fff; --fg:#1f2933; --muted:#6b7785; --line:#d9dee4; --accent:#16b378; --accent-d:#0f8f5f; --warn:#c0392b; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:14px; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--fg); background:var(--bg); }
+  h2 { font-size:15px; margin:18px 0 8px; }
+  h2:first-child { margin-top:0; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:8px; }
+  button { font:inherit; cursor:pointer; border:1px solid var(--line); background:#f6f8fa; color:var(--fg); padding:8px 12px; border-radius:6px; text-align:left; }
+  button:hover { background:#eef1f4; }
+  button.primary { background:var(--accent); border-color:var(--accent-d); color:#fff; font-weight:600; }
+  button.primary:hover { background:var(--accent-d); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
+  .drop { border:2px dashed var(--line); border-radius:8px; padding:16px; text-align:center; color:var(--muted); }
+  .drop.over { border-color:var(--accent); background:#f0fbf6; }
+  table { width:100%; border-collapse:collapse; margin-top:8px; }
+  th, td { border-bottom:1px solid var(--line); padding:6px 4px; text-align:left; vertical-align:middle; }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  select, input[type=text] { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:4px; max-width:100%; }
+  input[type=text] { width:100%; }
+  .ok { color:var(--accent-d); } .err { color:var(--warn); } .muted { color:var(--muted); }
+  #log { margin-top:10px; font-size:13px; white-space:pre-wrap; }
+  details { margin-top:16px; }
+  summary { cursor:pointer; color:var(--muted); }
+</style>
+</head>
+<body>
+
+<h2>1. Exporter les fichiers .slk du logiciel</h2>
+<p class="muted" style="margin:0 0 8px">Chaque bouton télécharge le fichier du menu correspondant (adresses à renseigner dans « Configuration »).</p>
+<div class="grid" id="exportButtons"></div>
+<div class="row"><button class="primary" id="exportAll">⬇ Tout exporter</button></div>
+
+<h2>2. Importer tous les fichiers dans Grist</h2>
+<div class="drop" id="drop">
+  Glissez ici vos fichiers .slk (plusieurs à la fois) ou
+  <button id="pick" type="button" style="display:inline-block;margin-left:6px">Choisir des fichiers…</button>
+  <input type="file" id="file" accept=".slk,.SLK,.txt" multiple hidden>
+</div>
+<table id="files" hidden>
+  <thead><tr><th>Fichier</th><th>Menu</th><th>Table Grist</th><th>Lignes</th><th>État</th></tr></thead>
+  <tbody></tbody>
+</table>
+<div class="row">
+  <button class="primary" id="importAll" disabled>⬆ Tout importer dans Grist</button>
+  <label class="muted"><input type="checkbox" id="replace" checked> Remplacer le contenu des tables existantes</label>
+</div>
+<div id="log"></div>
+
+<details id="cfg">
+  <summary>Configuration (adresses d'export et noms de tables)</summary>
+  <table id="cfgTable">
+    <thead><tr><th>Menu</th><th>Adresse (URL) d'export .slk</th><th>Table Grist</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <div class="row">
+    <button id="saveCfg">Enregistrer la configuration</button>
+    <button id="resetCfg">Valeurs par défaut</button>
+  </div>
+  <p class="muted">Les adresses sont enregistrées dans les options du widget (ou, à défaut, dans le navigateur).
+  Vous pouvez utiliser une adresse absolue (https://…) ou relative au site du logiciel.</p>
+</details>
+
+<script>
+/* ------------------------------------------------------------------ */
+/* Menus : adaptez ici les libellés, mots-clés de reconnaissance,      */
+/* tables Grist et (si vous le souhaitez) les URL par défaut.          */
+/* L'ordre compte : les motifs les plus précis sont testés en premier. */
+/* ------------------------------------------------------------------ */
+const DEFAULT_MENUS = [
+  { id:'offres',    label:'Offres de formation',                         match:'offre',                  table:'Offres_de_formation',  url:'' },
+  { id:'montees',   label:'Montées pédagogiques',                        match:'mont[ee]e',              table:'Montees_pedagogiques', url:'' },
+  { id:'liens',     label:'Liens zones géographiques',                   match:'lien|zone',              table:'Liens_zones_geo',      url:'' },
+  { id:'bonusfil',  label:'Bonus filière',                               match:'bonus.*fili|fili.*bonus', table:'Bonus_filiere',        url:'' },
+  { id:'bonus',     label:'Bonus',                                       match:'bonus',                  table:'Bonus',                url:'' },
+  { id:'rapproch',  label:'Rapprochement établissement origine / accueil', match:'rapproch',             table:'Rapprochements',       url:'' },
+  { id:'formations',label:'Formations',                                  match:'formation',              table:'Formations',           url:'' }
+];
+let MENUS = JSON.parse(JSON.stringify(DEFAULT_MENUS));
+const $ = s => document.querySelector(s);
+const logEl = $('#log');
+const log = (msg, cls='') => { const d=document.createElement('div'); if(cls) d.className=cls; d.textContent=msg; logEl.appendChild(d); };
+
+/* ---------------------------- Utilitaires -------------------------- */
+const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+
+function guessMenu(filename){
+  const n = norm(filename.replace(/\.[^.]+$/, ''));
+  for (const m of MENUS) { if (m.match && new RegExp(m.match, 'i').test(n)) return m.id; }
+  return '';
+}
+
+function decode(buf){
+  try { return new TextDecoder('utf-8', {fatal:true}).decode(buf); }
+  catch(e){ return new TextDecoder('windows-1252').decode(buf); }
+}
+
+/* Découpe une ligne SYLK en champs (séparateur ; hors guillemets) */
+function splitFields(line){
+  const out=[]; let cur='', q=false;
+  for (let i=0;i<line.length;i++){
+    const c=line[i];
+    if (c==='"') { q=!q; cur+=c; }
+    else if (c===';' && !q) { out.push(cur); cur=''; }
+    else cur+=c;
+  }
+  out.push(cur);
+  return out;
+}
+function parseK(v){
+  if (v.startsWith('"')) {
+    let s=v.slice(1); if (s.endsWith('"')) s=s.slice(0,-1);
+    return s.replace(/""/g,'"').replace(/;;/g,';');
+  }
+  return v;
+}
+
+/* Lit un fichier SYLK -> {headers:[], rows:[[]]} */
+function parseSylk(text){
+  const cells=[]; let x=1, y=1, maxX=0, maxY=0;
+  for (const line of text.split(/\r?\n/)){
+    if (!line.startsWith('C;')) continue;
+    const fields=splitFields(line).slice(1);
+    let val;
+    for (const f of fields){
+      const c=f[0], v=f.slice(1);
+      if (c==='X') x=parseInt(v,10);
+      else if (c==='Y') y=parseInt(v,10);
+      else if (c==='K') val=parseK(v);
+    }
+    if (val!==undefined){
+      (cells[y-1] ||= [])[x-1]=val;
+      if (x>maxX) maxX=x; if (y>maxY) maxY=y;
+    }
+  }
+  const grid=[];
+  for (let r=0;r<maxY;r++){
+    const row=[]; for (let c=0;c<maxX;c++) row.push((cells[r]&&cells[r][c]!==undefined)?cells[r][c]:'');
+    grid.push(row);
+  }
+  const headers=(grid.shift()||[]).map(h=>String(h).trim());
+  const rows=grid.filter(r=>r.some(v=>v!==''));
+  return {headers, rows};
+}
+
+/* Identifiants de colonnes Grist valides et uniques */
+function colIds(headers){
+  const used=new Set(); const ids=[];
+  headers.forEach((h,i)=>{
+    let id=h.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9_]+/g,'_').replace(/^_+|_+$/g,'');
+    if(!id) id='Colonne'+(i+1);
+    if(/^[0-9]/.test(id)) id='C_'+id;
+    if(id.toLowerCase()==='id'||id.toLowerCase()==='manualsort') id+='_';
+    let base=id,n=2; while(used.has(id.toLowerCase())) id=base+'_'+(n++);
+    used.add(id.toLowerCase()); ids.push(id);
+  });
+  return ids;
+}
+
+/* ----------------------------- Export ------------------------------ */
+function renderExport(){
+  const box=$('#exportButtons'); box.innerHTML='';
+  const order=['formations','offres','montees','liens','bonus','bonusfil','rapproch'];
+  const sorted=order.map(id=>MENUS.find(m=>m.id===id)).filter(Boolean);
+  sorted.forEach(m=>{
+    const b=document.createElement('button');
+    b.textContent='⬇ '+m.label;
+    b.onclick=()=>exportMenu(m);
+    box.appendChild(b);
+  });
+}
+
+function triggerDownload(url, name){
+  const a=document.createElement('a'); a.href=url; if(name) a.download=name; a.target='_blank'; a.rel='noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+async function exportMenu(m){
+  if(!m.url){ log(`« ${m.label} » : aucune adresse d'export configurée (voir Configuration).`,'err'); $('#cfg').open=true; return false; }
+  const filename=norm(m.label).replace(/ /g,'_')+'.slk';
+  try {
+    /* Tentative directe (fonctionne si le logiciel autorise les requêtes depuis ce site) */
+    const r=await fetch(m.url,{credentials:'include'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const blob=await r.blob();
+    const u=URL.createObjectURL(blob); triggerDownload(u, filename);
+    setTimeout(()=>URL.revokeObjectURL(u),5000);
+    log(`« ${m.label} » : exporté (${filename}).`,'ok');
+  } catch(e){
+    /* Repli : ouverture de l'adresse, le navigateur télécharge le fichier */
+    triggerDownload(m.url, filename);
+    log(`« ${m.label} » : téléchargement lancé via le navigateur.`,'muted');
+  }
+  return true;
+}
+
+$('#exportAll').onclick=async()=>{
+  for (const m of MENUS){ if(m.url){ await exportMenu(m); await new Promise(r=>setTimeout(r,900)); } }
+  if(!MENUS.some(m=>m.url)) log('Aucune adresse d\'export configurée.','err');
+};
+
+/* ----------------------------- Import ------------------------------ */
+let queue=[]; /* {file, menuId, parsed, status} */
+
+function renderQueue(){
+  const tb=$('#files tbody'); tb.innerHTML='';
+  $('#files').hidden = queue.length===0;
+  queue.forEach((it,i)=>{
+    const tr=document.createElement('tr');
+    const td=(h)=>{const c=document.createElement('td'); if(typeof h==='string') c.textContent=h; else c.appendChild(h); tr.appendChild(c); return c;};
+    td(it.file.name);
+    const sel=document.createElement('select');
+    sel.innerHTML='<option value="">— à choisir —</option>'+MENUS.map(m=>`<option value="${m.id}">${m.label}</option>`).join('');
+    sel.value=it.menuId; sel.onchange=()=>{it.menuId=sel.value; renderQueue(); updateImportBtn();};
+    td(sel);
+    const m=MENUS.find(x=>x.id===it.menuId);
+    td(m?m.table:'');
+    td(it.parsed?String(it.parsed.rows.length):'…');
+    const st=td(it.status||''); st.className=it.cls||'';
+    tb.appendChild(tr);
+  });
+  updateImportBtn();
+}
+function updateImportBtn(){ $('#importAll').disabled = !queue.some(it=>it.menuId&&it.parsed&&it.status!=='✔ importé'); }
+
+async function addFiles(fileList){
+  for (const f of fileList){
+    const it={file:f, menuId:guessMenu(f.name), parsed:null, status:'lecture…'};
+    queue.push(it); renderQueue();
+    try{
+      const text=decode(await f.arrayBuffer());
+      it.parsed=parseSylk(text);
+      if(!it.parsed.headers.length) throw new Error('fichier SYLK vide ou non reconnu');
+      it.status='prêt';
+    }catch(e){ it.status='✖ '+e.message; it.cls='err'; }
+    renderQueue();
+  }
+}
+
+async function importOne(it){
+  const m=MENUS.find(x=>x.id===it.menuId);
+  const {headers, rows}=it.parsed;
+  const ids=colIds(headers);
+  const replace=$('#replace').checked;
+  const tables=await grist.docApi.listTables();
+  let tableId=tables.find(t=>t.toLowerCase()===m.table.toLowerCase());
+
+  if(!tableId){
+    const res=await grist.docApi.applyUserActions([['AddTable', m.table, ids.map((id,i)=>({id, type:'Text', label:headers[i]||id}))]]);
+    tableId=res.retValues[0].table_id;
+  } else {
+    const t=await grist.docApi.fetchTable(tableId);
+    const existing=new Set(Object.keys(t).map(k=>k.toLowerCase()));
+    const add=[]; ids.forEach((id,i)=>{ if(!existing.has(id.toLowerCase())) add.push(['AddColumn', tableId, id, {type:'Text', label:headers[i]||id}]); });
+    if(add.length) await grist.docApi.applyUserActions(add);
+    if(replace && t.id.length){ await grist.docApi.applyUserActions([['BulkRemoveRecord', tableId, t.id]]); }
+  }
+  for(let s=0;s<rows.length;s+=500){
+    const chunk=rows.slice(s,s+500);
+    const cols={}; ids.forEach((id,c)=>{ cols[id]=chunk.map(r=>r[c]===undefined?'':r[c]); });
+    await grist.docApi.applyUserActions([['BulkAddRecord', tableId, new Array(chunk.length).fill(null), cols]]);
+  }
+  return {tableId, n:rows.length};
+}
+
+$('#importAll').onclick=async()=>{
+  const btn=$('#importAll'); btn.disabled=true;
+  for(const it of queue){
+    if(!it.menuId||!it.parsed||it.status==='✔ importé') continue;
+    it.status='import…'; it.cls=''; renderQueue();
+    try{
+      const r=await importOne(it);
+      it.status='✔ importé'; it.cls='ok';
+      log(`${it.file.name} → table ${r.tableId} : ${r.n} ligne(s).`,'ok');
+    }catch(e){
+      it.status='✖ '+(e.message||e); it.cls='err';
+      log(`${it.file.name} : erreur — ${e.message||e}`,'err');
+    }
+    renderQueue();
+  }
+  updateImportBtn();
+};
+
+/* Sélection / glisser-déposer */
+$('#pick').onclick=()=>$('#file').click();
+$('#file').onchange=e=>{ addFiles(e.target.files); e.target.value=''; };
+const drop=$('#drop');
+['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault(); drop.classList.add('over');}));
+['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault(); drop.classList.remove('over');}));
+drop.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
+
+/* --------------------------- Configuration ------------------------- */
+function renderCfg(){
+  const tb=$('#cfgTable tbody'); tb.innerHTML='';
+  MENUS.forEach(m=>{
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td></td><td><input type="text" data-k="url" placeholder="https://…"></td><td><input type="text" data-k="table"></td>`;
+    tr.children[0].textContent=m.label;
+    tr.querySelector('[data-k=url]').value=m.url||'';
+    tr.querySelector('[data-k=table]').value=m.table||'';
+    tr.dataset.id=m.id;
+    tb.appendChild(tr);
+  });
+}
+async function saveCfg(){
+  document.querySelectorAll('#cfgTable tbody tr').forEach(tr=>{
+    const m=MENUS.find(x=>x.id===tr.dataset.id);
+    m.url=tr.querySelector('[data-k=url]').value.trim();
+    m.table=tr.querySelector('[data-k=table]').value.trim()||m.table;
+  });
+  const payload=MENUS.map(({id,url,table})=>({id,url,table}));
+  try{ await grist.widgetApi.setOption('menus', payload); }catch(e){}
+  try{ localStorage.setItem('slk_menus', JSON.stringify(payload)); }catch(e){}
+  renderExport(); renderQueue();
+  log('Configuration enregistrée.','ok');
+}
+function applyCfg(saved){
+  if(!Array.isArray(saved)) return;
+  saved.forEach(s=>{ const m=MENUS.find(x=>x.id===s.id); if(m){ if(typeof s.url==='string') m.url=s.url; if(s.table) m.table=s.table; } });
+}
+$('#saveCfg').onclick=saveCfg;
+$('#resetCfg').onclick=async()=>{ MENUS=JSON.parse(JSON.stringify(DEFAULT_MENUS)); renderCfg(); await saveCfg(); };
+
+/* ------------------------------ Démarrage -------------------------- */
+(async function init(){
+  let saved=null;
+  try{ saved=JSON.parse(localStorage.getItem('slk_menus')||'null'); }catch(e){}
+  applyCfg(saved);
+  renderExport(); renderCfg(); renderQueue();
+  try{
+    grist.ready({requiredAccess:'full'});
+    const opt=await grist.widgetApi.getOption('menus');
+    if(opt){ applyCfg(opt); renderExport(); renderCfg(); renderQueue(); }
+  }catch(e){
+    log('Grist n\'est pas détecté : l\'import dans Grist ne fonctionnera que dans un widget Grist.','err');
+  }
+})();
+</script>
+</body>
+</html>
