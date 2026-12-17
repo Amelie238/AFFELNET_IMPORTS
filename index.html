@@ -33,12 +33,15 @@
 </head>
 <body>
 
-<h2>1. Exporter les fichiers .slk du logiciel</h2>
-<p class="muted" style="margin:0 0 8px">Chaque bouton télécharge le fichier du menu correspondant (adresses à renseigner dans « Configuration »).</p>
+<h2>1. Synchroniser directement depuis le logiciel</h2>
+<p class="muted" style="margin:0 0 8px">Chaque bouton récupère le .slk du menu et <b>remplace automatiquement</b> la table Grist du même nom (adresses à renseigner dans « Configuration »).</p>
 <div class="grid" id="exportButtons"></div>
-<div class="row"><button class="primary" id="exportAll">⬇ Tout exporter</button></div>
+<div class="row">
+  <button class="primary" id="exportAll">⟳ Tout synchroniser</button>
+  <label class="muted"><input type="checkbox" id="keepCopy"> Télécharger aussi une copie .slk</label>
+</div>
 
-<h2>2. Importer tous les fichiers dans Grist</h2>
+<h2>2. Importer des fichiers .slk déjà téléchargés</h2>
 <div class="drop" id="drop">
   Glissez ici vos fichiers .slk (plusieurs à la fois) ou
   <button id="pick" type="button" style="display:inline-block;margin-left:6px">Choisir des fichiers…</button>
@@ -171,8 +174,9 @@ function renderExport(){
   const sorted=order.map(id=>MENUS.find(m=>m.id===id)).filter(Boolean);
   sorted.forEach(m=>{
     const b=document.createElement('button');
-    b.textContent='⬇ '+m.label;
-    b.onclick=()=>exportMenu(m);
+    b.textContent='⟳ '+m.label;
+    b.title='Récupère le .slk et remplace la table Grist « '+m.table+' »';
+    b.onclick=()=>syncMenu(m);
     box.appendChild(b);
   });
 }
@@ -182,28 +186,37 @@ function triggerDownload(url, name){
   document.body.appendChild(a); a.click(); a.remove();
 }
 
-async function exportMenu(m){
+/* Récupère le .slk du logiciel et remplace directement la table Grist du même nom */
+async function syncMenu(m){
   if(!m.url){ log(`« ${m.label} » : aucune adresse d'export configurée (voir Configuration).`,'err'); $('#cfg').open=true; return false; }
   const filename=norm(m.label).replace(/ /g,'_')+'.slk';
   try {
-    /* Tentative directe (fonctionne si le logiciel autorise les requêtes depuis ce site) */
+    log(`« ${m.label} » : récupération du fichier…`,'muted');
     const r=await fetch(m.url,{credentials:'include'});
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    const blob=await r.blob();
-    const u=URL.createObjectURL(blob); triggerDownload(u, filename);
-    setTimeout(()=>URL.revokeObjectURL(u),5000);
-    log(`« ${m.label} » : exporté (${filename}).`,'ok');
+    if(!r.ok) throw new Error('réponse du logiciel : HTTP '+r.status);
+    const buf=await r.arrayBuffer();
+    const parsed=parseSylk(decode(buf));
+    if(!parsed.headers.length) throw new Error('la réponse n\'est pas un fichier SYLK valide (session expirée ou mauvaise adresse ?)');
+    if($('#keepCopy').checked){
+      const u=URL.createObjectURL(new Blob([buf])); triggerDownload(u, filename);
+      setTimeout(()=>URL.revokeObjectURL(u),5000);
+    }
+    const res=await importOne({menuId:m.id, parsed}, true);
+    log(`« ${m.label} » → table ${res.tableId} remplacée : ${res.n} ligne(s).`,'ok');
+    return true;
   } catch(e){
-    /* Repli : ouverture de l'adresse, le navigateur télécharge le fichier */
-    triggerDownload(m.url, filename);
-    log(`« ${m.label} » : téléchargement lancé via le navigateur.`,'muted');
+    if(e instanceof TypeError){
+      log(`« ${m.label} » : le navigateur bloque l'accès direct au logiciel depuis le widget (CORS ou connexion). Téléchargez le fichier à la main puis déposez-le dans la zone d'import ci-dessous.`,'err');
+    } else {
+      log(`« ${m.label} » : erreur — ${e.message||e}`,'err');
+    }
+    return false;
   }
-  return true;
 }
 
 $('#exportAll').onclick=async()=>{
-  for (const m of MENUS){ if(m.url){ await exportMenu(m); await new Promise(r=>setTimeout(r,900)); } }
-  if(!MENUS.some(m=>m.url)) log('Aucune adresse d\'export configurée.','err');
+  if(!MENUS.some(m=>m.url)){ log('Aucune adresse d\'export configurée.','err'); $('#cfg').open=true; return; }
+  for (const m of MENUS){ if(m.url) await syncMenu(m); }
 };
 
 /* ----------------------------- Import ------------------------------ */
@@ -244,11 +257,11 @@ async function addFiles(fileList){
   }
 }
 
-async function importOne(it){
+async function importOne(it, forceReplace){
   const m=MENUS.find(x=>x.id===it.menuId);
   const {headers, rows}=it.parsed;
   const ids=colIds(headers);
-  const replace=$('#replace').checked;
+  const replace=forceReplace||$('#replace').checked;
   const tables=await grist.docApi.listTables();
   let tableId=tables.find(t=>t.toLowerCase()===m.table.toLowerCase());
 
