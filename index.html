@@ -264,6 +264,39 @@ function sanitizeId(h, used, i){
   return id;
 }
 
+/* ------------------------ Nouvelle table Grist --------------------- */
+const NEW_TABLE='__new__';
+
+function sanitizeTableName(s){
+  let id=String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9_]+/g,'_').replace(/^_+|_+$/g,'');
+  if(!id) return '';
+  if(/^[0-9]/.test(id)) id='T_'+id;
+  return id.charAt(0).toUpperCase()+id.slice(1);
+}
+const defaultTableName = filename => sanitizeTableName(filename.replace(/\.[^.]+$/,'')) || 'Nouvelle_table';
+
+async function createAndImport(it){
+  const name=sanitizeTableName(it.newName||'');
+  if(!name) throw new Error('indiquez un nom pour la nouvelle table');
+  const all=await grist.docApi.listTables();
+  if(all.some(t=>t.toLowerCase()===name.toLowerCase()))
+    throw new Error('la table « '+name+' » existe déjà : choisissez-la dans la liste ou changez le nom');
+  const {headers, rows}=it.parsed;
+  const used=new Set();
+  const defs=headers.map((h,i)=>({h, id:sanitizeId(h||('Colonne'+(i+1)), used, i)}));
+  const res=await grist.docApi.applyUserActions([['AddTable', name, defs.map(d=>({id:d.id, type:'Text', label:d.h||d.id}))]]);
+  const tableId=res.retValues[0].table_id;
+  for (let s=0;s<rows.length;s+=500){
+    const chunk=rows.slice(s,s+500);
+    const data={};
+    defs.forEach((d,c)=>{ data[d.id]=chunk.map(r=>convert(r[c],'Text')); });
+    await grist.docApi.applyUserActions([['BulkAddRecord', tableId, new Array(chunk.length).fill(null), data]]);
+  }
+  it.tableId=tableId;
+  await loadTables();
+  return {n:rows.length, ignored:[], skipped:[], unfilled:[], added:0, created:true};
+}
+
 /* ---------------------- Conversion des valeurs --------------------- */
 const dayEpoch = d => { const x=new Date(d.getTime()+43200000); return Date.UTC(x.getFullYear(),x.getMonth(),x.getDate())/1000; };
 const fmtFr = d => { const x=new Date(d.getTime()+43200000); const p=n=>String(n).padStart(2,'0'); return `${p(x.getDate())}/${p(x.getMonth()+1)}/${x.getFullYear()}`; };
@@ -305,6 +338,7 @@ function convert(v, type){
 
 /* ------------------------------ Import ----------------------------- */
 async function importOne(it){
+  if (it.tableId===NEW_TABLE) return createAndImport(it);
   const {headers, rows}=it.parsed;
   const tableId=it.tableId;
   await loadMeta();
@@ -414,10 +448,23 @@ function renderQueue(){
     const td=h=>{ const c=document.createElement('td'); if(typeof h==='string') c.textContent=h; else c.appendChild(h); tr.appendChild(c); return c; };
     td(it.file.name);
     const sel=document.createElement('select');
-    sel.innerHTML='<option value="">— à choisir —</option>'+TABLES.map(t=>`<option value="${t}">${t}</option>`).join('');
+    sel.innerHTML='<option value="">— à choisir —</option>'+TABLES.map(t=>`<option value="${t}">${t}</option>`).join('')+`<option value="${NEW_TABLE}">➕ Créer une nouvelle table…</option>`;
     sel.value=it.tableId||'';
-    sel.onchange=()=>{ it.tableId=sel.value; if(it.status==='✔ importé'){ it.status='prêt'; it.cls=''; } renderQueue(); };
-    td(sel);
+    sel.onchange=()=>{
+      it.tableId=sel.value;
+      if (it.tableId===NEW_TABLE && !it.newName) it.newName=defaultTableName(it.file.name);
+      if (it.status==='✔ importé'){ it.status='prêt'; it.cls=''; }
+      renderQueue();
+    };
+    const wrap=document.createElement('div'); wrap.appendChild(sel);
+    if (it.tableId===NEW_TABLE){
+      const inp=document.createElement('input');
+      inp.type='text'; inp.value=it.newName||''; inp.placeholder='Nom de la nouvelle table';
+      inp.style.cssText='display:block;width:100%;margin-top:4px;font:inherit;padding:4px 6px;border:1px solid var(--line);border-radius:4px';
+      inp.oninput=()=>{ it.newName=inp.value; };
+      wrap.appendChild(inp);
+    }
+    td(wrap);
     td(it.parsed?String(it.parsed.rows.length):'…');
     const st=td(it.status||''); st.className=it.cls||'';
     tb.appendChild(tr);
@@ -439,6 +486,10 @@ async function addFiles(fileList){
       if (h.table && (!g.table || h.score>g.score)){
         it.tableId=h.table; it.status='prêt (table proposée d\'après les colonnes)';
       }
+      if (!it.tableId){
+        it.tableId=NEW_TABLE; it.newName=defaultTableName(f.name);
+        it.status='prêt (aucune table correspondante : nouvelle table proposée)';
+      }
     }
     catch(e){ it.status='✖ '+(e.message||e); it.cls='err'; }
     renderQueue();
@@ -455,7 +506,7 @@ $('#importAll').onclick=async()=>{
       it.status='✔ importé'; it.cls='ok';
       try{ await logImport(it.tableId, it.file.name, r.n); }
       catch(e){ log('   Journal des imports non mis à jour : '+(e.message||e),'err'); }
-      log(`${it.file.name} → ${it.tableId} : ${r.n} ligne(s) importée(s)${r.added?`, ${r.added} colonne(s) créée(s)`:''}.`,'ok');
+      log(`${it.file.name} → ${it.tableId}${r.created?' (table créée)':''} : ${r.n} ligne(s) importée(s)${r.added?`, ${r.added} colonne(s) créée(s)`:''}.`,'ok');
       if (r.ignored.length) log(`   Colonnes du fichier sans équivalent dans la table (ignorées) : ${r.ignored.join(', ')}`,'err');
       if (r.skipped.length) log(`   Colonnes non importables (formule ou référence) : ${r.skipped.join(', ')}`,'muted');
       if (r.unfilled.length) log(`   Colonnes de la table absentes du fichier (laissées vides) : ${r.unfilled.join(', ')}`,'muted');
