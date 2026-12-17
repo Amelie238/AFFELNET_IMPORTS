@@ -50,6 +50,14 @@
 </div>
 <div id="log"></div>
 
+<h2 style="margin-top:24px">Tables Grist et dernier import</h2>
+<div class="row"><button id="refreshHist" type="button">↻ Actualiser</button></div>
+<table id="hist">
+  <thead><tr><th>Table</th><th>Dernier import</th><th>Par</th><th>Fichier</th><th>Lignes</th></tr></thead>
+  <tbody></tbody>
+</table>
+<p class="muted" id="histNote"></p>
+
 <script>
 const $ = s => document.querySelector(s);
 const logEl = $('#log');
@@ -168,15 +176,46 @@ async function parseFile(f){
 }
 
 /* -------------------- Tables et colonnes Grist --------------------- */
-let TABLES=[];
-async function loadTables(){
-  try { TABLES = (await grist.docApi.listTables()).filter(t=>!t.startsWith('_grist')); }
-  catch(e){ TABLES=[]; log('Impossible de lister les tables Grist (accès complet au document requis).','err'); }
-  TABLES.sort((a,b)=>a.localeCompare(b));
+let TABLES=[], META={};
+/* Tables techniques de Grist (ex. GristHidden_import) : masquées de la liste */
+const JOURNAL = 'Journal_imports';
+const isInternal = t => /^(_grist|gristhidden)/i.test(t) || t.toLowerCase()===JOURNAL.toLowerCase();
+
+async function loadMeta(){
+  META={};
+  try{
+    const T=await grist.docApi.fetchTable('_grist_Tables');
+    const C=await grist.docApi.fetchTable('_grist_Tables_column');
+    const byRow={};
+    T.id.forEach((id,k)=>{ byRow[id]=T.tableId[k]; META[T.tableId[k]]=[]; });
+    C.id.forEach((id,k)=>{
+      const tid=byRow[C.parentId[k]]; if(!tid) return;
+      const colId=C.colId[k];
+      if (colId.startsWith('gristHelper_') || colId==='manualSort') return;
+      META[tid].push({colId, label:C.label[k], type:C.type[k]||'Any', isFormula:!!C.isFormula[k]});
+    });
+  }catch(e){ META={}; }
 }
 
+async function loadTables(){
+  try { TABLES = (await grist.docApi.listTables()).filter(t=>!isInternal(t)); }
+  catch(e){ TABLES=[]; log('Impossible de lister les tables Grist (accès complet au document requis).','err'); }
+  TABLES.sort((a,b)=>a.localeCompare(b));
+  await loadMeta();
+}
+
+const bigrams = s => { const b=new Map(); for(let i=0;i<s.length-1;i++){ const g=s.slice(i,i+2); b.set(g,(b.get(g)||0)+1); } return b; };
+function dice(a,b){
+  if (a.length<2 || b.length<2) return 0;
+  const A=bigrams(a), B=bigrams(b); let inter=0;
+  A.forEach((n,g)=>{ if(B.has(g)) inter+=Math.min(n,B.get(g)); });
+  return 2*inter/((a.length-1)+(b.length-1));
+}
+
+/* Table la plus proche d'après le nom du fichier -> {table, score} */
 function guessTable(filename){
-  const ft=tokens(filename.replace(/\.[^.]+$/,''));
+  const base=filename.replace(/\.[^.]+$/,'');
+  const ft=tokens(base);
   let best='', bs=0, bn=0;
   for (const t of TABLES){
     const tt=tokens(t); if(!tt.length) continue;
@@ -184,23 +223,32 @@ function guessTable(filename){
     const s=n/tt.length;
     if (s>=0.5 && (s>bs || (s===bs && n>bn))){ best=t; bs=s; bn=n; }
   }
-  return best;
+  if (best) return {table:best, score:bs};
+  /* Repli : ressemblance globale des noms */
+  let fb='', fs=0; const fk=key(base);
+  for (const t of TABLES){ const s=dice(fk,key(t)); if(s>fs){ fs=s; fb=t; } }
+  return fs>=0.35 ? {table:fb, score:fs*0.9} : {table:'', score:0};
+}
+
+/* Table la plus proche d'après les en-têtes du fichier -> {table, score} */
+function guessByColumns(headers){
+  const hk=headers.filter(Boolean).map(key);
+  if (!hk.length) return {table:'', score:0};
+  let best='', bs=0, bc=0;
+  for (const t of TABLES){
+    const cols=META[t]||[]; if(!cols.length) continue;
+    const ck=new Set();
+    cols.forEach(c=>{ if(c.colId) ck.add(key(c.colId)); if(c.label) ck.add(key(c.label)); });
+    const n=hk.filter(h=>ck.has(h)).length;
+    const s=n/hk.length;
+    const cover=n/(cols.filter(c=>!c.isFormula).length||1);
+    if (s>bs || (s===bs && cover>bc)){ best=t; bs=s; bc=cover; }
+  }
+  return {table:best, score: bs>=0.6 ? bs : 0};
 }
 
 async function getColumns(tableId){
-  try{
-    const T=await grist.docApi.fetchTable('_grist_Tables');
-    const rowId=T.id[T.tableId.indexOf(tableId)];
-    const C=await grist.docApi.fetchTable('_grist_Tables_column');
-    const cols=[];
-    C.id.forEach((id,k)=>{
-      if (C.parentId[k]!==rowId) return;
-      const colId=C.colId[k];
-      if (colId.startsWith('gristHelper_') || colId==='manualSort') return;
-      cols.push({colId, label:C.label[k], type:C.type[k]||'Any', isFormula:!!C.isFormula[k]});
-    });
-    if (cols.length) return cols;
-  }catch(e){}
+  if (META[tableId] && META[tableId].length) return META[tableId];
   /* Repli : on déduit les colonnes du contenu de la table */
   const t=await grist.docApi.fetchTable(tableId);
   return Object.keys(t).filter(k=>k!=='id'&&k!=='manualSort'&&!k.startsWith('gristHelper_')).map(k=>({colId:k,label:k,type:'Text',isFormula:false}));
@@ -259,6 +307,7 @@ function convert(v, type){
 async function importOne(it){
   const {headers, rows}=it.parsed;
   const tableId=it.tableId;
+  await loadMeta();
   const cols=await getColumns(tableId);
   const map=new Map();
   cols.forEach(c=>{ [c.colId,c.label].forEach(k=>{ if(k && !map.has(key(k))) map.set(key(k),c); }); });
@@ -300,6 +349,60 @@ async function importOne(it){
   return {n:rows.length, ignored, skipped, unfilled, added:newCols.length};
 }
 
+/* ------------------------ Journal des imports ---------------------- */
+/* Une table « Journal_imports » est créée dans le document : une ligne par import.
+   La colonne « Utilisateur » est remplie par Grist lui-même (formule à la création : user.Name). */
+async function ensureJournal(){
+  const all=await grist.docApi.listTables();
+  if (all.some(t=>t.toLowerCase()===JOURNAL.toLowerCase())) return;
+  await grist.docApi.applyUserActions([['AddTable', JOURNAL, [
+    {id:'Table_cible', type:'Text'},
+    {id:'Fichier', type:'Text'},
+    {id:'Lignes', type:'Int'},
+    {id:'Date_import', type:'DateTime:Europe/Paris'}
+  ]]]);
+  try{
+    await grist.docApi.applyUserActions([['AddColumn', JOURNAL, 'Utilisateur',
+      {type:'Text', isFormula:false, formula:'user.Name', recalcWhen:0, recalcDeps:null}]]);
+  }catch(e){ log('Colonne « Utilisateur » du journal non créée : '+(e.message||e),'err'); }
+}
+
+async function logImport(tableId, filename, n){
+  await ensureJournal();
+  await grist.docApi.applyUserActions([['AddRecord', JOURNAL, null,
+    {Table_cible:tableId, Fichier:filename, Lignes:n, Date_import:Math.floor(Date.now()/1000)}]]);
+}
+
+async function renderHistory(){
+  const last={};
+  let hasJournal=false;
+  try{
+    const all=await grist.docApi.listTables();
+    hasJournal=all.some(t=>t.toLowerCase()===JOURNAL.toLowerCase());
+    if (hasJournal){
+      const j=await grist.docApi.fetchTable(JOURNAL);
+      j.id.forEach((id,k)=>{
+        const t=j.Table_cible[k]; const d=Number(j.Date_import[k])||0;
+        if (!last[t] || d>=last[t].d) last[t]={d, user:j.Utilisateur?j.Utilisateur[k]:'', file:j.Fichier[k], n:j.Lignes[k]};
+      });
+    }
+  }catch(e){}
+  const tb=$('#hist tbody'); tb.innerHTML='';
+  TABLES.forEach(t=>{
+    const l=last[t];
+    const tr=document.createElement('tr');
+    const cells=[t,
+      l ? (l.d ? new Date(l.d*1000).toLocaleString('fr-FR',{timeZone:'Europe/Paris',dateStyle:'short',timeStyle:'short'}) : '—') : 'jamais (via ce widget)',
+      l ? (l.user||'—') : '',
+      l ? (l.file||'') : '',
+      l ? String(l.n??'') : ''];
+    cells.forEach((v,i)=>{ const td=document.createElement('td'); td.textContent=v; if(i===1&&!l) td.className='muted'; tr.appendChild(td); });
+    tb.appendChild(tr);
+  });
+  $('#histNote').textContent = 'Seuls les imports faits avec ce widget sont tracés (table « '+JOURNAL+' », créée au premier import).';
+}
+$('#refreshHist').onclick=async()=>{ await loadTables(); await renderHistory(); renderQueue(); };
+
 /* ------------------------------ Interface -------------------------- */
 let queue=[];
 
@@ -326,9 +429,17 @@ function renderQueue(){
 async function addFiles(fileList){
   if(!TABLES.length) await loadTables();
   for (const f of Array.from(fileList)){
-    const it={file:f, tableId:guessTable(f.name), parsed:null, status:'lecture…'};
+    const g=guessTable(f.name);
+    const it={file:f, tableId:g.table, parsed:null, status:'lecture…'};
     queue.push(it); renderQueue();
-    try{ it.parsed=await parseFile(f); it.status='prêt'; }
+    try{
+      it.parsed=await parseFile(f); it.status='prêt';
+      /* Si le nom ne suffit pas, on compare les colonnes du fichier à celles des tables */
+      const h=guessByColumns(it.parsed.headers);
+      if (h.table && (!g.table || h.score>g.score)){
+        it.tableId=h.table; it.status='prêt (table proposée d\'après les colonnes)';
+      }
+    }
     catch(e){ it.status='✖ '+(e.message||e); it.cls='err'; }
     renderQueue();
   }
@@ -342,6 +453,8 @@ $('#importAll').onclick=async()=>{
     try{
       const r=await importOne(it);
       it.status='✔ importé'; it.cls='ok';
+      try{ await logImport(it.tableId, it.file.name, r.n); }
+      catch(e){ log('   Journal des imports non mis à jour : '+(e.message||e),'err'); }
       log(`${it.file.name} → ${it.tableId} : ${r.n} ligne(s) importée(s)${r.added?`, ${r.added} colonne(s) créée(s)`:''}.`,'ok');
       if (r.ignored.length) log(`   Colonnes du fichier sans équivalent dans la table (ignorées) : ${r.ignored.join(', ')}`,'err');
       if (r.skipped.length) log(`   Colonnes non importables (formule ou référence) : ${r.skipped.join(', ')}`,'muted');
@@ -352,6 +465,7 @@ $('#importAll').onclick=async()=>{
     }
     renderQueue();
   }
+  await renderHistory();
 };
 $('#clear').onclick=()=>{ queue=[]; logEl.innerHTML=''; renderQueue(); };
 
@@ -363,7 +477,7 @@ const drop=$('#drop');
 drop.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
 
 (async function init(){
-  try{ grist.ready({requiredAccess:'full'}); await loadTables(); }
+  try{ grist.ready({requiredAccess:'full'}); await loadTables(); await renderHistory(); }
   catch(e){ log('Grist n\'est pas détecté : ce widget doit être ouvert dans Grist.','err'); }
 })();
 </script>
